@@ -80,9 +80,9 @@ public:
         colors[ImGuiCol_ResizeGripActive]      = ImVec4(0.36f, 0.37f, 0.34f, 0.95f);
         colors[ImGuiCol_Tab]                   = ImVec4(0.84f, 0.84f, 0.81f, 1.00f);
         colors[ImGuiCol_TabHovered]            = ImVec4(0.72f, 0.73f, 0.70f, 1.00f);
-        colors[ImGuiCol_TabActive]             = ImVec4(0.66f, 0.67f, 0.64f, 1.00f);
-        colors[ImGuiCol_TabUnfocused]          = ImVec4(0.87f, 0.87f, 0.85f, 1.00f);
-        colors[ImGuiCol_TabUnfocusedActive]    = ImVec4(0.74f, 0.75f, 0.72f, 1.00f);
+        colors[ImGuiCol_TabSelected]             = ImVec4(0.66f, 0.67f, 0.64f, 1.00f);
+        colors[ImGuiCol_TabDimmed]          = ImVec4(0.87f, 0.87f, 0.85f, 1.00f);
+        colors[ImGuiCol_TabDimmedSelected]    = ImVec4(0.74f, 0.75f, 0.72f, 1.00f);
         colors[ImGuiCol_PlotHistogram]         = ImVec4(0.36f, 0.38f, 0.35f, 1.00f);
         colors[ImGuiCol_PlotHistogramHovered]  = ImVec4(0.28f, 0.30f, 0.27f, 1.00f);
         colors[ImGuiCol_TextSelectedBg]        = ImVec4(0.76f, 0.77f, 0.74f, 0.65f);
