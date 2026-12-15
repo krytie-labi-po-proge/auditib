@@ -413,7 +413,6 @@ public:
         if (state.sortDone) {
             ImGui::Spacing();
             Widgets::auditsTable("SortTable", state.sortedResults, state, true, true);
-            Widgets::mutedText("Незавершённые аудиты при сортировке по индексу и рейтингу выводятся в конце.");
         }
     }
 

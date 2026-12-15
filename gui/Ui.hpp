@@ -30,11 +30,11 @@ public:
     static void apply(float uiScale) {
         ImGui::StyleColorsLight();
         ImGuiStyle& style = ImGui::GetStyle();
-        style.WindowRounding = 5.0f;
-        style.FrameRounding = 4.0f;
-        style.ChildRounding = 4.0f;
-        style.PopupRounding = 5.0f;
-        style.TabRounding = 4.0f;
+        style.WindowRounding = 0.0f;
+        style.FrameRounding = 0.0f;
+        style.ChildRounding = 0.0f;
+        style.PopupRounding = 0.0f;
+        style.TabRounding = 0.0f;
         style.WindowBorderSize = 1.0f;
         style.ChildBorderSize = 1.0f;
         style.FrameBorderSize = 1.0f;
@@ -80,14 +80,26 @@ public:
         colors[ImGuiCol_ResizeGripActive]      = ImVec4(0.36f, 0.37f, 0.34f, 0.95f);
         colors[ImGuiCol_Tab]                   = ImVec4(0.84f, 0.84f, 0.81f, 1.00f);
         colors[ImGuiCol_TabHovered]            = ImVec4(0.72f, 0.73f, 0.70f, 1.00f);
-        colors[ImGuiCol_TabSelected]             = ImVec4(0.66f, 0.67f, 0.64f, 1.00f);
-        colors[ImGuiCol_TabDimmed]          = ImVec4(0.87f, 0.87f, 0.85f, 1.00f);
-        colors[ImGuiCol_TabDimmedSelected]    = ImVec4(0.74f, 0.75f, 0.72f, 1.00f);
+#if defined(IMGUI_VERSION_NUM) && IMGUI_VERSION_NUM >= 19090
+        colors[ImGuiCol_TabSelected]               = ImVec4(0.66f, 0.67f, 0.64f, 1.00f);
+        colors[ImGuiCol_TabSelectedOverline]       = ImVec4(0.42f, 0.43f, 0.40f, 1.00f);
+        colors[ImGuiCol_TabDimmed]                 = ImVec4(0.87f, 0.87f, 0.85f, 1.00f);
+        colors[ImGuiCol_TabDimmedSelected]         = ImVec4(0.74f, 0.75f, 0.72f, 1.00f);
+        colors[ImGuiCol_TabDimmedSelectedOverline] = ImVec4(0.56f, 0.57f, 0.54f, 0.00f);
+#else
+        colors[ImGuiCol_TabActive]             = ImVec4(0.66f, 0.67f, 0.64f, 1.00f);
+        colors[ImGuiCol_TabUnfocused]          = ImVec4(0.87f, 0.87f, 0.85f, 1.00f);
+        colors[ImGuiCol_TabUnfocusedActive]    = ImVec4(0.74f, 0.75f, 0.72f, 1.00f);
+#endif
         colors[ImGuiCol_PlotHistogram]         = ImVec4(0.36f, 0.38f, 0.35f, 1.00f);
         colors[ImGuiCol_PlotHistogramHovered]  = ImVec4(0.28f, 0.30f, 0.27f, 1.00f);
         colors[ImGuiCol_TextSelectedBg]        = ImVec4(0.76f, 0.77f, 0.74f, 0.65f);
         colors[ImGuiCol_DragDropTarget]        = ImVec4(0.42f, 0.43f, 0.40f, 0.90f);
+#if defined(IMGUI_VERSION_NUM) && IMGUI_VERSION_NUM >= 19140
+        colors[ImGuiCol_NavCursor]             = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
+#else
         colors[ImGuiCol_NavHighlight]          = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
+#endif
         colors[ImGuiCol_NavWindowingHighlight] = ImVec4(0.42f, 0.43f, 0.40f, 0.70f);
         colors[ImGuiCol_NavWindowingDimBg]     = ImVec4(0.18f, 0.18f, 0.17f, 0.25f);
         colors[ImGuiCol_TableHeaderBg]         = ImVec4(0.84f, 0.84f, 0.81f, 1.00f);
@@ -152,7 +164,7 @@ struct AppState {
     NoticeKind noticeKind = NoticeKind::Info;
     std::string notice;
 
-    char setupLogin[96]{}, setupPassword[64]{}, setupPasswordRepeat[64]{}, loginUser[96]{}, loginPassword[64]{};
+    char setupLogin[96]{}, setupPassword[128]{}, setupPasswordRepeat[128]{}, loginUser[96]{}, loginPassword[128]{};
 
     std::vector<Control> catalog;
     int catalogVersion = 1;
@@ -223,7 +235,7 @@ struct AppState {
     char serverHost[128] = "127.0.0.1", serverUser[64]{}, serverPassword[128]{}, serverKeyPath[256]{};
     bool hasScanResult = false, showClosedPorts = false;
     ScanResult lastScan, pendingScan;
-    std::atomic<bool> scanRunning{false}, scanFinished{false};
+    std::atomic<bool> scanRunning{false}, scanFinished{false}, scanCancel{false};
     std::mutex scanMutex;
     std::thread scanThread;
 
@@ -237,6 +249,7 @@ struct AppState {
     FilterBuilder filterBuilder, selectionBuilder, deleteBuilder;
 
     ~AppState() {
+        scanCancel.store(true);
         if (scanThread.joinable()) scanThread.join();
         Password::wipe(serverPassword, sizeof(serverPassword));
         Password::wipe(dbPassword, sizeof(dbPassword));
@@ -550,7 +563,7 @@ public:
     static bool filterBuilder(AppState& state, FilterQuery& query, FilterBuilder& builder, const char* idPrefix) {
         bool modified = false;
         ImGui::PushID(idPrefix);
-        ImGui::Text("Конструктор условий отбора (до %zu условий через «И»):", maxFilterConditions);
+        ImGui::Text("Условия отбора:");
 
         if (query.conditions.empty()) {
             ImGui::TextDisabled("Условия пока не добавлены.");
@@ -600,7 +613,7 @@ public:
                     if (builder.opIdx > 5) builder.opIdx = 0;
                     formRow("Условие сравнения"); ImGui::Combo("##Op", &builder.opIdx, dateOps, 6);
                     op = static_cast<FilterOp>(builder.opIdx);
-                    formRow("Дата (ГГГГ-ММ-ДД)"); ImGui::InputText("##Val", builder.textVal, sizeof(builder.textVal));
+                    formRow("Дата"); ImGui::InputText("##Val", builder.textVal, sizeof(builder.textVal));
                 } else if (field == FilterField::Status || field == FilterField::Rating) {
                     bool isRating = (field == FilterField::Rating);
                     if (builder.opIdx > 1) builder.opIdx = 0;
@@ -611,9 +624,9 @@ public:
                     op = builder.opIdx == 0 ? FilterOp::Equal : FilterOp::NotEqual;
                 } else {
                     if (builder.opIdx > 5) builder.opIdx = 0;
-                    if (field == FilterField::DomainIndex) { formRow("Номер раздела (1-8)"); ImGui::SliderInt("##Dom", &builder.domainVal, 1, 8); }
+                    if (field == FilterField::DomainIndex) { formRow("Раздел"); ImGui::SliderInt("##Dom", &builder.domainVal, 1, 8); }
                     formRow("Условие сравнения"); ImGui::Combo("##Op", &builder.opIdx, numOps, 6);
-                    formRow("Значение от 0 до 100"); ImGui::InputInt("##Val", &builder.intVal);
+                    formRow("Значение"); ImGui::InputInt("##Val", &builder.intVal);
                     op = static_cast<FilterOp>(builder.opIdx);
                 }
                 endForm();
@@ -636,7 +649,13 @@ public:
                     err = "Ошибка: значение должно быть в диапазоне от 0 до 100.";
                     valid = false;
                 }
-                if (valid) { query.conditions.push_back(std::move(cond)); modified = true; state.setNotice(NoticeKind::Success, "Условие добавлено."); }
+                if (valid) {
+                    bool dup = false;
+                    std::string ct = cond.text();
+                    for (const auto& ex : query.conditions) { if (ex.text() == ct) { dup = true; break; } }
+                    if (dup) state.setNotice(NoticeKind::Warning, "Такое условие уже добавлено.");
+                    else { query.conditions.push_back(std::move(cond)); modified = true; state.setNotice(NoticeKind::Success, "Условие добавлено."); }
+                }
                 else state.setNotice(NoticeKind::Error, err);
             }
             if (!query.conditions.empty()) {

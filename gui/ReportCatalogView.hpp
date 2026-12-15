@@ -199,7 +199,25 @@ private:
         audits.latestScan(target.id, state.reportScan, state.hasReportScan, err);
         state.reportReady = true;
         state.showAllNonCompliances = false;
-        std::string baseName = target.companyName + (!target.endDate.empty() ? ("_" + target.endDate) : "");
+        std::string rawName = target.companyName + (!target.endDate.empty() ? ("_" + target.endDate) : "");
+        std::string baseName;
+        std::vector<uint32_t> cps;
+        if (Validator::decodeUtf8(rawName, cps)) {
+            size_t bytePos = 0, count = 0;
+            for (uint32_t cp : cps) {
+                size_t len = cp < 0x80 ? 1 : (cp < 0x800 ? 2 : (cp < 0x10000 ? 3 : 4));
+                if (count < 54 && (Validator::isLetter(cp) || (cp >= '0' && cp <= '9') || cp == '_' || cp == '-')) {
+                    baseName.append(rawName, bytePos, len);
+                    ++count;
+                } else if (count < 54 && (cp == ' ' || cp == '.') && !baseName.empty() && baseName.back() != '_') {
+                    baseName.push_back('_');
+                    ++count;
+                }
+                bytePos += len;
+            }
+        }
+        while (!baseName.empty() && baseName.back() == '_') baseName.pop_back();
+        if (baseName.empty()) baseName = "отчёт_аудита";
         Format::copyToBuffer(state.reportFileName, sizeof(state.reportFileName), baseName);
         state.setNotice(NoticeKind::Success, "Заключение сформировано.");
     }
@@ -229,7 +247,6 @@ private:
             Widgets::domainCombo("##CatDom", state.catalogDomainFilter, true);
             Widgets::endForm();
         }
-        ImGui::TextDisabled("Собственные требования отмечены (*). Предел: %zu требований.", maxControls);
         ImGui::Spacing();
 
         const ImGuiStyle& st = ImGui::GetStyle();
@@ -268,6 +285,7 @@ private:
                 if (ImGui::SmallButton("Описание")) state.selectedCatalogSlot = c.slotId;
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Изменить")) {
+                    state.setNotice(NoticeKind::Info, "");
                     state.editCtrlSlot = c.slotId;
                     state.editCtrlFieldIdx = 0;
                     Format::copyToBuffer(state.editCtrlText, sizeof(state.editCtrlText), c.name);
@@ -305,7 +323,7 @@ private:
         if (Widgets::beginForm("AddCtrlForm", 310.0f)) {
             Widgets::formRow("Раздел справочника"); Widgets::domainCombo("##NewDom", state.newCtrlDomain, false);
             Widgets::formRow("Название требования"); ImGui::InputText("##NewName", state.newCtrlName, sizeof(state.newCtrlName));
-            Widgets::formRow("Важность (от 1 до 3)"); ImGui::SliderInt("##NewW", &state.newCtrlWeight, 1, 3);
+            Widgets::formRow("Важность"); ImGui::SliderInt("##NewW", &state.newCtrlWeight, 1, 3);
             Widgets::formRow("Как проверить"); ImGui::InputTextMultiline("##NewHow", state.newCtrlHow, sizeof(state.newCtrlHow), ImVec2(-1.0f, 68.0f));
             Widgets::formRow("Нормативный источник"); ImGui::InputText("##NewSrc", state.newCtrlSource, sizeof(state.newCtrlSource));
             Widgets::formRow("Рекомендация"); ImGui::InputTextMultiline("##NewRec", state.newCtrlRec, sizeof(state.newCtrlRec), ImVec2(-1.0f, 68.0f));
@@ -359,6 +377,10 @@ private:
             Widgets::formRow("Новое значение");
             ImGui::InputTextMultiline("##EditCtrlV", state.editCtrlText, sizeof(state.editCtrlText), ImVec2(-1.0f, 90.0f));
             Widgets::endForm();
+        }
+        if (state.noticeKind == NoticeKind::Error && !state.notice.empty()) {
+            ImGui::Spacing();
+            Widgets::coloredText(Theme::error(), state.notice);
         }
         ImGui::Spacing();
         if (Widgets::button("Сохранить", 160.0f, 40.0f)) {

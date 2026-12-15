@@ -20,20 +20,27 @@
 
 class AuthView {
 public:
-    static void renderDbConnect(AppState& state, Database& db, const std::function<void()>& onConnected) {
-        if (!beginAuthDialog("АУДИТ-ИБ - Подключение к PostgreSQL", 760.0f)) { ImGui::End(); return; }
+    static void renderDbConnect(AppState& state, Database& db, const std::function<bool()>& onConnected) {
+        if (!beginAuthDialog("АУДИТ-ИБ - Подключение к PostgreSQL", 760.0f)) {
+            ImGui::End();
+            return;
+        }
         ImGui::TextWrapped("Укажите параметры подключения к PostgreSQL.");
-        ImGui::TextDisabled("Если указанной базы ещё нет, программа создаст её и все таблицы автоматически.");
         ImGui::Spacing();
 
         bool enter = false;
         if (Widgets::beginForm("DbConnectForm", 260.0f)) {
-            Widgets::formRow("Адрес сервера"); ImGui::InputText("##DbHost", state.dbHost, sizeof(state.dbHost));
-            Widgets::formRow("Порт подключения"); ImGui::InputText("##DbPort", state.dbPort, sizeof(state.dbPort));
-            Widgets::formRow("Название базы данных"); ImGui::InputText("##DbName", state.dbName, sizeof(state.dbName));
-            Widgets::formRow("Пользователь базы"); ImGui::InputText("##DbUser", state.dbUser, sizeof(state.dbUser));
+            Widgets::formRow("Адрес сервера");
+            ImGui::InputText("##DbHost", state.dbHost, sizeof(state.dbHost));
+            Widgets::formRow("Порт подключения");
+            ImGui::InputText("##DbPort", state.dbPort, sizeof(state.dbPort));
+            Widgets::formRow("Название базы данных");
+            ImGui::InputText("##DbName", state.dbName, sizeof(state.dbName));
+            Widgets::formRow("Пользователь базы");
+            ImGui::InputText("##DbUser", state.dbUser, sizeof(state.dbUser));
             Widgets::formRow("Пароль базы");
-            enter = ImGui::InputText("##DbPass", state.dbPassword, sizeof(state.dbPassword), ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue);
+            enter = ImGui::InputText("##DbPass", state.dbPassword, sizeof(state.dbPassword),
+                                     ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue);
             Widgets::endForm();
         }
         renderAuthStatus(state);
@@ -42,9 +49,11 @@ public:
             DbConfig cfg{state.dbHost, state.dbPort, state.dbName, state.dbUser, state.dbPassword};
             std::string err;
             if (db.connect(cfg, err)) {
-                db.saveConfig(cfg);
+                state.setDbConfig(cfg);
                 state.dbConnected = true;
-                onConnected();
+                if (onConnected()) {
+                    db.saveConfig(cfg);
+                }
             } else {
                 state.dbConnected = false;
                 state.setNotice(NoticeKind::Error, err);
@@ -58,7 +67,6 @@ public:
     static void renderSetup(AppState& state, Auth& auth) {
         if (!beginAuthDialog("АУДИТ-ИБ - Создание учётной записи", 760.0f)) { ImGui::End(); return; }
         ImGui::TextWrapped("Учётные данные ещё не созданы. Задайте имя пользователя и пароль.");
-        ImGui::TextDisabled("Имя: 3-20 знаков, пароль: от 8 знаков с буквами и цифрами.");
         ImGui::Spacing();
 
         bool enter = false;
@@ -116,11 +124,13 @@ public:
         if (Widgets::button("Войти", 180.0f, 42.0f) || enter) {
             std::string login = Validator::trim(state.loginUser), pass(state.loginPassword);
             if (login.empty() || pass.empty()) {
+                Password::wipe(pass.data(), pass.size());
                 state.setNotice(NoticeKind::Error, "Введите имя пользователя и пароль.");
             } else {
                 std::string err;
                 bool corrupted = false;
                 bool ok = auth.verify(login, pass, corrupted, err);
+                Password::wipe(pass.data(), pass.size());
                 Password::wipe(state.loginPassword, sizeof(state.loginPassword));
                 if (ok) {
                     state.authenticated = true;
@@ -177,8 +187,8 @@ public:
             int wx = 0, wy = 0, ww = 0, wh = 0;
             glfwGetMonitorWorkarea(mon, &wx, &wy, &ww, &wh);
             if (ww > 0 && wh > 0) {
-                initW = ww / 1.5;
-                initH = wh / 1.5;
+                initW = (ww * 2) / 3;
+                initH = (wh * 2) / 3;
             }
         }
         GLFWwindow* window = glfwCreateWindow(initW, initH, "АУДИТ-ИБ - Аудит информационной безопасности", nullptr, nullptr);
@@ -227,6 +237,7 @@ public:
             glfwSwapBuffers(window);
         }
 
+        state.scanCancel.store(true);
         ImGui_ImplOpenGL3_Shutdown();
         ImGui_ImplGlfw_Shutdown();
         ImGui::DestroyContext();
@@ -259,23 +270,33 @@ private:
         onDbConnected();
     }
 
-    void onDbConnected() {
+    bool onDbConnected() {
         std::string err;
         if (!db.initSchema(err)) {
             state.dbConnected = false;
             state.screen = Screen::DbConnect;
             state.setNotice(NoticeKind::Error, err);
-            return;
+            return false;
         }
-        catalog.ensureDefault(err);
+        if (!catalog.ensureDefault(err)) {
+            state.dbConnected = false;
+            state.screen = Screen::DbConnect;
+            state.setNotice(NoticeKind::Error, err);
+            return false;
+        }
         if (!auth.exists()) {
             state.setNotice(NoticeKind::Info, "База данных готова к работе. Создайте учётную запись.");
             state.screen = Screen::SetupAuth;
-            return;
+            return true;
         }
-        if (!auth.checkIntegrity(err)) { state.authCorrupted = true; state.setNotice(NoticeKind::Error, err); }
-        else state.setNotice(NoticeKind::Info, "База данных готова к работе. Выполните вход.");
+        if (!auth.checkIntegrity(err)) {
+            state.authCorrupted = true;
+            state.setNotice(NoticeKind::Error, err);
+        } else {
+            state.setNotice(NoticeKind::Info, "База данных готова к работе. Выполните вход.");
+        }
         state.screen = Screen::Login;
+        return true;
     }
 
     bool reloadData() {
@@ -318,7 +339,7 @@ private:
 
     void renderFrame() {
         if (!state.dbConnected || state.screen == Screen::DbConnect) {
-            AuthView::renderDbConnect(state, db, [&]() { onDbConnected(); });
+            AuthView::renderDbConnect(state, db, [&]() { return onDbConnected(); });
             return;
         }
         if (!state.authenticated) {
@@ -348,7 +369,7 @@ private:
 
             float statusH = ImGui::GetTextLineHeightWithSpacing() * 2.0f + 12.0f;
             float sidebarW = ImGui::CalcTextSize("14. Проверить и обновить базу").x +
-                             st.FramePadding.x * 2.0f + st.WindowPadding.x * 2.0f + st.ScrollbarSize + 12.0f;
+                             st.FramePadding.x * 2.0f + st.WindowPadding.x * 2.0f + st.ScrollbarSize + 36.0f;
             float maxSidebarW = ImGui::GetContentRegionAvail().x * 0.38f;
             if (maxSidebarW > 260.0f && sidebarW > maxSidebarW) sidebarW = maxSidebarW;
 

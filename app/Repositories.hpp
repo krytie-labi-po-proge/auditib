@@ -56,8 +56,8 @@ public:
             if (!parseRow(res, user, err)) { corrupted = true; return false; }
             ok = (cleanLogin == user.login) && Password::verify(user.passwordHash, password);
         } else {
-            std::string dummy;
-            Password::hash(password, dummy);
+            std::string ignoredHash;
+            Password::hash(password, ignoredHash);
         }
 
         if (ok) {
@@ -440,7 +440,9 @@ public:
         }
         int scanId = res.integer(0, 0);
         for (const auto& p : scan.ports) {
-            if (!p.isOpen) continue;
+            if (!p.isOpen) {
+                break;
+            }
             QueryResult portRes;
             if (!db.exec("INSERT INTO server_scan_ports (scan_id, port) VALUES ($1,$2)",
                          {std::to_string(scanId), std::to_string(p.port)}, portRes, err)) {
@@ -463,7 +465,9 @@ public:
         scan.connectionMode = res.str(0, 2);
         scan.osInfo = res.str(0, 3);
         scan.openPorts = Validator::trim(res.str(0, 4));
-        if (scan.openPorts.empty()) scan.openPorts = "открытых портов из списка не найдено";
+        if (scan.openPorts.empty()) {
+            scan.openPorts = "открытых портов не найдено";
+        }
         scan.summaryText = res.str(0, 5);
         found = true;
         return true;

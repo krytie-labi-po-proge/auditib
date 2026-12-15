@@ -68,7 +68,7 @@ public:
             if (!selVisible) { state.checkIndex = visible[0]; syncSelected(state); }
         }
 
-        const Control* selCtrl = (state.checkIndex < state.checkSlots.size())
+        const Control* selCtrl = (!visible.empty() && state.checkIndex < state.checkSlots.size())
             ? Catalog::findBySlot(state.catalog, state.checkSlots[state.checkIndex]) : nullptr;
         float detailHeight = (selCtrl != nullptr && selCtrl->isMeasurable) ? 205.0f : 145.0f;
         float height = Widgets::tableHeight(detailHeight + 68.0f, 180.0f);
@@ -157,7 +157,7 @@ public:
         }
 
         ImGui::Spacing();
-        renderDetails(state, audits, detailHeight);
+        renderDetails(state, audits, !visible.empty(), detailHeight);
         ImGui::Spacing();
 
         if (Widgets::button("К списку", 150.0f, 40.0f)) {
@@ -201,9 +201,11 @@ public:
     }
 
 private:
-    static void renderDetails(AppState& state, Audits& audits, float height) {
+    static void renderDetails(AppState& state, Audits& audits, bool hasSelection, float height) {
         ImGui::BeginChild("CtrlDetails", ImVec2(0.0f, height), true);
-        if (state.checkIndex < state.checkSlots.size()) {
+        if (!hasSelection) {
+            ImGui::TextDisabled("Нет требований по выбранному фильтру.");
+        } else if (state.checkIndex < state.checkSlots.size()) {
             const Control* ctrl = Catalog::findBySlot(state.catalog, state.checkSlots[state.checkIndex]);
             if (ctrl != nullptr) {
                 Answer cur = state.checkAudit.answer(ctrl->slotId);
@@ -333,8 +335,6 @@ public:
                 ImGui::SameLine();
                 if (Widgets::button("Вернуться к аудиту", 220.0f, 40.0f)) state.screen = Screen::AuditCheck;
             }
-        } else {
-            ImGui::TextDisabled("Выберите незавершённый аудит выше, чтобы записать результаты.");
         }
         ImGui::Spacing();
 
@@ -355,18 +355,21 @@ private:
         std::string err;
         if (!ServerScanner::validateHost(req.host, err) ||
             (req.useSsh && (!ServerScanner::validateUsername(req.username, err) || !ServerScanner::validateKeyPath(req.keyPath, err)))) {
+            Password::wipe(req.password.data(), req.password.size());
             state.setNotice(NoticeKind::Error, err);
             return;
         }
 
         state.hasScanResult = false;
+        state.scanCancel.store(false);
         state.scanRunning.store(true);
         state.scanFinished.store(false);
         state.setNotice(NoticeKind::Info, "Идёт проверка сервера...");
-        state.scanThread = std::thread([&state, req]() {
+        state.scanThread = std::thread([&state, req]() mutable {
             ScanResult res;
-            try { res = ServerScanner::scan(req); }
+            try { res = ServerScanner::scan(req, &state.scanCancel); }
             catch (...) { res.success = false; res.errorMessage = "Ошибка: сбой при выполнении проверки сервера."; }
+            Password::wipe(req.password.data(), req.password.size());
             { std::lock_guard<std::mutex> lock(state.scanMutex); state.pendingScan = std::move(res); }
             state.scanFinished.store(true);
         });

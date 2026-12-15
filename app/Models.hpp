@@ -57,6 +57,9 @@ struct Format {
         if (destSize == 0) return;
         std::memset(dest, 0, destSize);
         size_t len = src.size() < destSize - 1 ? src.size() : destSize - 1;
+        if (len < src.size()) {
+            while (len > 0 && (static_cast<unsigned char>(src[len]) & 0xC0) == 0x80) --len;
+        }
         std::memcpy(dest, src.data(), len);
     }
 };

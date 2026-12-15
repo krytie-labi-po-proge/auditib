@@ -78,18 +78,3 @@ CREATE TABLE IF NOT EXISTS server_scan_ports (
     port INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
     UNIQUE (scan_id, port)
 );
-
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1 FROM information_schema.columns
-        WHERE table_schema = 'public' AND table_name = 'auth_users' AND column_name = 'salt_hex'
-    ) THEN
-        DROP TABLE auth_users;
-        CREATE TABLE auth_users (
-            id SERIAL PRIMARY KEY,
-            login VARCHAR(80) NOT NULL UNIQUE,
-            password_hash VARCHAR(128) NOT NULL
-        );
-    END IF;
-END $$;

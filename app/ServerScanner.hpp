@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <arpa/inet.h>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -14,6 +15,7 @@
 #include <cstring>
 #include <ctime>
 #include <fcntl.h>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -38,7 +40,7 @@ struct ScanRequest {
 
 class PortScanner {
 public:
-    static std::vector<PortInfo> scan(const std::string& host, std::string& source, std::string& err) {
+    static std::vector<PortInfo> scan(const std::string& host, std::string& source, std::string& err, const std::atomic<bool>* cancel = nullptr) {
         std::vector<PortInfo> results;
         addrinfo hints{}, *addrList = nullptr;
         hints.ai_family = AF_UNSPEC;
@@ -69,7 +71,8 @@ public:
         }
 
         for (size_t off = 0; off < results.size(); off += batchSize) {
-            scanBatch(chosen, results, off, std::min(results.size(), off + batchSize));
+            if (cancel != nullptr && cancel->load()) { freeaddrinfo(addrList); results.clear(); return results; }
+            scanBatch(chosen, results, off, std::min(results.size(), off + batchSize), cancel);
         }
         freeaddrinfo(addrList);
 
@@ -141,7 +144,7 @@ private:
         return table;
     }
 
-    static void scanBatch(const addrinfo* chosen, std::vector<PortInfo>& results, size_t start, size_t end) {
+    static void scanBatch(const addrinfo* chosen, std::vector<PortInfo>& results, size_t start, size_t end, const std::atomic<bool>* cancel = nullptr) {
         std::vector<std::pair<int, size_t>> pending;
         pending.reserve(end - start);
         for (size_t i = start; i < end; ++i) {
@@ -161,12 +164,14 @@ private:
         auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
         std::vector<pollfd> pfds;
         while (!pending.empty() && std::chrono::steady_clock::now() < deadline) {
+            if (cancel != nullptr && cancel->load()) break;
             int waitMs = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count());
             pfds.clear();
             pfds.reserve(pending.size());
             for (const auto& p : pending) pfds.push_back({p.first, POLLOUT, 0});
-            int rc = poll(pfds.data(), pfds.size(), waitMs < 1 ? 1 : waitMs);
-            if (rc <= 0) { if (rc < 0 && errno == EINTR) continue; break; }
+            int rc = poll(pfds.data(), pfds.size(), waitMs < 1 ? 1 : (waitMs > 50 ? 50 : waitMs));
+            if (rc < 0) { if (errno == EINTR) continue; break; }
+            if (rc == 0) continue;
 
             std::vector<std::pair<int, size_t>> next;
             for (size_t i = 0; i < pending.size(); ++i) {
@@ -224,12 +229,20 @@ public:
         if (p.empty()) return true;
         if (p.size() > 240 || p[0] == '-') { err = "Ошибка: некорректный путь к файлу ключа."; return false; }
         for (unsigned char c : p) {
-            if (c < 0x20 || c == 0x7F) { err = "Ошибка: путь к файлу ключа содержит недопустимые символы."; return false; }
+            if (c < 0x20 || c == 0x7F) {
+                err = "Ошибка: путь к файлу ключа содержит недопустимые символы.";
+                return false;
+            }
+        }
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(p, ec)) {
+            err = "Ошибка: указанный файл SSH-ключа не найден.";
+            return false;
         }
         return true;
     }
 
-    static ScanResult scan(const ScanRequest& req) {
+    static ScanResult scan(const ScanRequest& req, const std::atomic<bool>* cancel = nullptr) {
         ScanResult result;
         result.scannedAt = timestamp();
         result.targetHost = Validator::trim(req.host);
@@ -251,9 +264,10 @@ public:
         int exitCode = -1;
         bool timedOut = false;
         if (!execCommand(args, req.useSsh ? req.password : "", req.useSsh ? 14000 : 8000,
-                         stdoutText, stderrText, exitCode, timedOut, result.errorMessage)) {
+                         stdoutText, stderrText, exitCode, timedOut, result.errorMessage, cancel)) {
             return result;
         }
+        if (cancel != nullptr && cancel->load()) { result.errorMessage = "Проверка отменена."; return result; }
         if (timedOut) { result.errorMessage = "Ошибка: превышено время ожидания ответа от сервера."; return result; }
         if (exitCode != 0 && stdoutText.find("@os\n") == std::string::npos) {
             result.errorMessage = classifySshError(exitCode, stderrText);
@@ -264,7 +278,8 @@ public:
         if (data.empty()) { result.errorMessage = "Ошибка: сервер не вернул данные системной диагностики."; return result; }
 
         std::string portErr;
-        result.ports = PortScanner::scan(result.targetHost, result.portListSource, portErr);
+        result.ports = PortScanner::scan(result.targetHost, result.portListSource, portErr, cancel);
+        if (cancel != nullptr && cancel->load()) { result.errorMessage = "Проверка отменена."; return result; }
         if (!portErr.empty()) { result.errorMessage = portErr; return result; }
 
         evaluateHost(data, result);
@@ -287,7 +302,7 @@ private:
             {"sudoers",   "cat /etc/sudoers /etc/sudoers.d/*"},
             {"lastlog",   "lastlog -b 90"},
             {"lastlog2",  "lastlog2"},
-            {"sshd",      "cat /etc/ssh/sshd_config.d/*.conf /etc/ssh/sshd_config"},
+            {"sshd",      "for f in /etc/ssh/sshd_config.d/*.conf /etc/ssh/sshd_config; do [ -r \"$f\" ] && echo \"#FILE\" && cat \"$f\"; done"},
             {"aslr",      "cat /proc/sys/kernel/randomize_va_space"},
             {"dmesg",     "cat /proc/sys/kernel/dmesg_restrict"},
             {"syn",       "cat /proc/sys/net/ipv4/tcp_syncookies"},
@@ -297,7 +312,7 @@ private:
             {"journal",   "test -d /var/log/journal && echo 1"},
             {"ntp",       "timedatectl show -p NTPSynchronized --value"}
         };
-        std::string out;
+        std::string out = "LC_ALL=C; export LC_ALL; ";
         for (const auto& p : probes) {
             out += "echo @";
             out += p.name;
@@ -314,12 +329,15 @@ private:
             "ssh", "-o", "ConnectTimeout=6", "-o", "StrictHostKeyChecking=accept-new",
             "-o", "LogLevel=ERROR", "-p", std::to_string(port)
         };
-        if (withPass) {
+        if (!keyPath.empty()) {
+            args.insert(args.end(), {"-i", keyPath, "-o", "IdentitiesOnly=yes"});
+            if (withPass) args.insert(args.end(), {"-o", "BatchMode=no", "-o", "NumberOfPasswordPrompts=1"});
+            else args.insert(args.end(), {"-o", "BatchMode=yes", "-o", "NumberOfPasswordPrompts=0"});
+        } else if (withPass) {
             args.insert(args.end(), {"-o", "BatchMode=no", "-o", "PubkeyAuthentication=no",
                                      "-o", "PreferredAuthentications=keyboard-interactive,password", "-o", "NumberOfPasswordPrompts=1"});
         } else {
             args.insert(args.end(), {"-o", "BatchMode=yes", "-o", "NumberOfPasswordPrompts=0"});
-            if (!keyPath.empty()) args.insert(args.end(), {"-i", keyPath});
         }
         args.push_back("--");
         args.push_back(user + "@" + host);
@@ -328,10 +346,21 @@ private:
     }
 
     static bool execCommand(const std::vector<std::string>& args, const std::string& password, int timeoutMs,
-                            std::string& stdoutText, std::string& stderrText, int& exitCode, bool& timedOut, std::string& err) {
-        int outPipe[2] = {-1, -1}, errPipe[2] = {-1, -1}, ptyFd = -1;
+                            std::string& stdoutText, std::string& stderrText, int& exitCode, bool& timedOut, std::string& err,
+                            const std::atomic<bool>* cancel = nullptr) {
+        int outPipe[2] = {-1, -1};
+        int errPipe[2] = {-1, -1};
+        int ptyFd = -1;
+        auto closeAll = [&]() {
+            if (outPipe[0] >= 0) close(outPipe[0]);
+            if (outPipe[1] >= 0) close(outPipe[1]);
+            if (errPipe[0] >= 0) close(errPipe[0]);
+            if (errPipe[1] >= 0) close(errPipe[1]);
+            if (ptyFd >= 0) close(ptyFd);
+        };
+
         if (pipe(outPipe) != 0 || pipe(errPipe) != 0) {
-            if (outPipe[0] >= 0) { close(outPipe[0]); close(outPipe[1]); }
+            closeAll();
             err = "Ошибка: не удалось создать каналы обмена с процессом.";
             return false;
         }
@@ -340,8 +369,7 @@ private:
             ptyFd = posix_openpt(O_RDWR | O_NOCTTY);
             const char* name = (ptyFd >= 0 && grantpt(ptyFd) == 0 && unlockpt(ptyFd) == 0) ? ptsname(ptyFd) : nullptr;
             if (name == nullptr) {
-                close(outPipe[0]); close(outPipe[1]); close(errPipe[0]); close(errPipe[1]);
-                if (ptyFd >= 0) close(ptyFd);
+                closeAll();
                 err = "Ошибка: не удалось открыть псевдотерминал для ввода пароля.";
                 return false;
             }
@@ -350,14 +378,15 @@ private:
         }
 
         std::vector<char*> argv;
-        for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+        for (const auto& a : args) {
+            argv.push_back(const_cast<char*>(a.c_str()));
+        }
         argv.push_back(nullptr);
         const char* slavePtr = slavePath.empty() ? nullptr : slavePath.c_str();
 
         pid_t pid = fork();
         if (pid < 0) {
-            close(outPipe[0]); close(outPipe[1]); close(errPipe[0]); close(errPipe[1]);
-            if (ptyFd >= 0) close(ptyFd);
+            closeAll();
             err = "Ошибка: не удалось запустить процесс проверки.";
             return false;
         }
@@ -398,6 +427,7 @@ private:
         };
 
         while (outOpen || errOpen) {
+            if (cancel != nullptr && cancel->load()) break;
             auto now = std::chrono::steady_clock::now();
             if (now >= deadline) { timedOut = true; break; }
             int rem = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
@@ -419,7 +449,9 @@ private:
                     (void)write(ptyFd, "yes\n", 4); hostSent = true; ptyBuf.clear();
                 } else if (!passSent && (low.find("password") != std::string::npos || low.find("passphrase") != std::string::npos)) {
                     std::string line = password + "\n";
-                    (void)write(ptyFd, line.data(), line.size()); passSent = true; ptyBuf.clear();
+                    (void)write(ptyFd, line.data(), line.size());
+                    Password::wipe(line.data(), line.size());
+                    passSent = true; ptyBuf.clear();
                 }
             }
             if (!reaped && waitpid(pid, &waitStatus, WNOHANG) == pid) {
@@ -429,7 +461,7 @@ private:
                 break;
             }
         }
-        if (timedOut && !reaped) kill(pid, SIGKILL);
+        if ((timedOut || (cancel != nullptr && cancel->load())) && !reaped) kill(pid, SIGKILL);
         if (!reaped) waitpid(pid, &waitStatus, 0);
         close(outPipe[0]); close(errPipe[0]);
         if (ptyFd >= 0) close(ptyFd);
@@ -465,7 +497,7 @@ private:
         return parts;
     }
 
-    static int firstInt(const Sections& sections, const std::string& key, int fallback = 0) {
+    static int firstInt(const Sections& sections, const std::string& key, int fallback = -1) {
         auto it = sections.find(key);
         if (it == sections.end() || it->second.empty()) return fallback;
         try { return std::stoi(Validator::trim(it->second[0])); } catch (...) { return fallback; }
@@ -596,16 +628,19 @@ private:
 
         const auto& sshLines = get("sshd");
         std::string sshRoot = "default", sshPass = "default";
+        bool inMatch = false;
         for (const auto& line : sshLines) {
             std::string trimmed = Validator::trim(line);
-            if (trimmed.empty() || trimmed[0] == '#') continue;
+            if (trimmed == "#FILE") { inMatch = false; continue; }
+            if (trimmed.empty() || trimmed[0] == '#' || inMatch) continue;
             for (char& ch : trimmed) { if (ch == '=') ch = ' '; }
             std::istringstream ls(trimmed);
             std::string key, val;
             if (!(ls >> key >> val)) continue;
             key = Validator::lowerAscii(key);
             val = Validator::lowerAscii(val);
-            if (key == "permitrootlogin" && sshRoot == "default") sshRoot = val;
+            if (key == "match") inMatch = true;
+            else if (key == "permitrootlogin" && sshRoot == "default") sshRoot = val;
             else if (key == "passwordauthentication" && sshPass == "default") sshPass = val;
         }
         bool unsafeRemote = PortScanner::isOpen(out.ports, 21) || PortScanner::isOpen(out.ports, 23) || PortScanner::isOpen(out.ports, 3389);
@@ -625,9 +660,11 @@ private:
             if (ls >> slot >> localAddr >> remAddr >> state && state == "0A") ++listenTcp;
         }
         out.checks.push_back({"4.3", "Контроль установки стороннего ПО и базовая безопасная настройка ОС",
-            std::string("ASLR: ") + (aslr >= 2 ? "вкл." : "ослаблен") + "; SYN cookies: " + (syn ? "вкл." : "выкл.") +
-            "; dmesg_restrict: " + (dmesg ? "вкл." : "выкл.") + "; TCP-сокетов: " + std::to_string(listenTcp),
-            (aslr >= 2 && syn && dmesg) ? Answer::Yes : ((aslr >= 2 && (syn || dmesg)) ? Answer::Partial : Answer::No)});
+            std::string("ASLR: ") + (aslr < 0 ? "н/д" : (aslr >= 2 ? "вкл." : "ослаблен")) +
+            "; SYN cookies: " + (syn < 0 ? "н/д" : (syn > 0 ? "вкл." : "выкл.")) +
+            "; dmesg_restrict: " + (dmesg < 0 ? "н/д" : (dmesg > 0 ? "вкл." : "выкл.")) +
+            "; TCP-сокетов: " + std::to_string(listenTcp),
+            (aslr >= 2 && syn > 0 && dmesg > 0) ? Answer::Yes : ((aslr >= 2 && (syn > 0 || dmesg > 0)) ? Answer::Partial : Answer::No)});
 
         int encryptedDisks = 0;
         for (const auto& line : get("crypt")) {
